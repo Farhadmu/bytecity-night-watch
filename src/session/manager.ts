@@ -30,6 +30,7 @@ class SessionCoordinator {
   private gapTimer: NodeJS.Timeout | null = null;
   private processingQueue: Promise<void> = Promise.resolve();
   private readonly store: SqliteSessionStore;
+  private readonly loadedAtMs = Date.now();
 
   constructor(snapshot: SessionSnapshot, store: SqliteSessionStore) {
     this.snapshot = snapshot;
@@ -142,6 +143,10 @@ class SessionCoordinator {
 
   private executeAndPersist(event: NightWatchEvent, payloadCanonical: string): HttpResult {
     const outcome = processEventOnSession(this.snapshot, event);
+    this.snapshot.last_activity_ms = Date.now();
+    if (event.type === 'SESSION_END') {
+      this.snapshot.ended_at_ms = this.snapshot.last_activity_ms;
+    }
     const bodyObj = outcome.body as unknown as Record<string, unknown>;
     this.snapshot.responses[String(event.seq)] = {
       seq: event.seq,
@@ -231,6 +236,23 @@ class SessionCoordinator {
     this.rescheduleGapTimerLocked();
   }
 
+  /**
+   * Whether this night can be dropped: nothing buffered, and either SESSION_END was processed
+   * more than endedTtlMs ago, or nothing has happened for idleTtlMs (SESSION_END may be lost).
+   * Snapshots from before this field existed count their load time as their last activity.
+   */
+  public isEvictable(now: number, endedTtlMs: number, idleTtlMs: number): boolean {
+    if (this.pending.size > 0) return false;
+    const lastActivity = this.snapshot.last_activity_ms ?? this.loadedAtMs;
+    if (this.snapshot.ended_at_ms != null && now - this.snapshot.ended_at_ms >= endedTtlMs) return true;
+    return now - lastActivity >= idleTtlMs;
+  }
+
+  /** Runs fn inside this session's queue so eviction never races an in-flight event. */
+  public runExclusive<T>(fn: () => T): Promise<T> {
+    return this.enqueue(fn);
+  }
+
   public dispose(): void {
     if (this.gapTimer) {
       clearTimeout(this.gapTimer);
@@ -243,16 +265,60 @@ class SessionCoordinator {
   }
 }
 
+export interface SessionCleanupOptions {
+  /** Keep a night this long after its SESSION_END, so late duplicates still replay. */
+  endedTtlMs: number;
+  /** Drop a night with no activity for this long (covers a lost SESSION_END). */
+  idleTtlMs: number;
+  /** How often to sweep. 0 disables the timer (sweep() can still be called directly). */
+  sweepIntervalMs: number;
+}
+
+export const DEFAULT_CLEANUP: SessionCleanupOptions = {
+  endedTtlMs: 30 * 60 * 1000,
+  idleTtlMs: 3 * 60 * 60 * 1000,
+  sweepIntervalMs: 5 * 60 * 1000,
+};
+
 export class SessionManager {
   private readonly store: SqliteSessionStore;
   private readonly sessions = new Map<string, SessionCoordinator>();
   private startQueue: Promise<void> = Promise.resolve();
+  private readonly cleanup: SessionCleanupOptions;
+  private sweepTimer: NodeJS.Timeout | null = null;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, cleanup: Partial<SessionCleanupOptions> = {}) {
+    this.cleanup = { ...DEFAULT_CLEANUP, ...cleanup };
     this.store = new SqliteSessionStore(dbPath);
     for (const snap of this.store.loadAllSessions()) {
       this.sessions.set(snap.session_id, new SessionCoordinator(snap, this.store));
     }
+    if (this.cleanup.sweepIntervalMs > 0) {
+      this.sweepTimer = setInterval(() => void this.sweep(), this.cleanup.sweepIntervalMs);
+      this.sweepTimer.unref();
+    }
+  }
+
+  public get sessionCount(): number {
+    return this.sessions.size;
+  }
+
+  /** Removes finished or abandoned nights from memory and from the database. Returns how many. */
+  public async sweep(now: number = Date.now()): Promise<number> {
+    let removed = 0;
+    for (const [id, coord] of [...this.sessions.entries()]) {
+      if (!coord.isEvictable(now, this.cleanup.endedTtlMs, this.cleanup.idleTtlMs)) continue;
+      const evicted = await coord.runExclusive(() => {
+        if (this.sessions.get(id) !== coord) return false;
+        if (!coord.isEvictable(now, this.cleanup.endedTtlMs, this.cleanup.idleTtlMs)) return false;
+        this.sessions.delete(id);
+        this.store.deleteSession(id);
+        coord.dispose();
+        return true;
+      });
+      if (evicted) removed++;
+    }
+    return removed;
   }
 
   public async handleEvent(rawBody: unknown, event: NightWatchEvent): Promise<HttpResult> {
@@ -338,6 +404,8 @@ export class SessionManager {
             },
           },
           skipped_seqs: [],
+          last_activity_ms: Date.now(),
+          ended_at_ms: null,
         };
 
         this.store.saveSession(snapshot);
@@ -359,6 +427,10 @@ export class SessionManager {
   }
 
   public close(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
     for (const coord of this.sessions.values()) {
       coord.dispose();
     }

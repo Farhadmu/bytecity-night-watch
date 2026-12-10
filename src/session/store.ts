@@ -8,6 +8,7 @@ export class SqliteSessionStore {
   private readonly upsertStmt;
   private readonly selectAllStmt;
   private readonly selectOneStmt;
+  private readonly deleteStmt;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -35,6 +36,7 @@ export class SqliteSessionStore {
     );
     this.selectAllStmt = this.db.prepare(`SELECT session_id, snapshot_json FROM sessions`);
     this.selectOneStmt = this.db.prepare(`SELECT snapshot_json FROM sessions WHERE session_id = ?`);
+    this.deleteStmt = this.db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
   }
 
   /**
@@ -66,6 +68,10 @@ export class SqliteSessionStore {
   public loadAllSessions(): SessionSnapshot[] {
     const rows = this.selectAllStmt.all() as Array<{ session_id: string; snapshot_json: string }>;
     return rows.map((r) => JSON.parse(r.snapshot_json) as SessionSnapshot);
+  }
+
+  public deleteSession(sessionId: string): void {
+    this.deleteStmt.run(sessionId);
   }
 
   public close(): void {

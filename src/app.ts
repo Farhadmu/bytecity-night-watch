@@ -1,10 +1,11 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { SessionManager } from './session/manager.js';
+import { SessionManager, type SessionCleanupOptions } from './session/manager.js';
 import { validateEvent, ValidationError } from './validation/validator.js';
 
 export interface AppOptions {
   dbPath: string;
   logger?: boolean | { level: string };
+  cleanup?: Partial<SessionCleanupOptions>;
 }
 
 export function buildApp(options: AppOptions): { app: FastifyInstance; manager: SessionManager } {
@@ -13,7 +14,7 @@ export function buildApp(options: AppOptions): { app: FastifyInstance; manager: 
     bodyLimit: 5 * 1024 * 1024,
   });
 
-  const manager = new SessionManager(options.dbPath);
+  const manager = new SessionManager(options.dbPath, options.cleanup);
 
   // Parse every body as JSON whatever its Content-Type (a client may send text/plain or none),
   // so malformed JSON or an empty body always yields exact 400 MALFORMED_JSON.

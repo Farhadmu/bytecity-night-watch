@@ -57,4 +57,8 @@ export interface SessionSnapshot {
   responses: Record<string, StoredSeqRecord>;
   /** Seqs that timed out / were skipped */
   skipped_seqs: number[];
+  /** Wall-clock ms of the last processed event (for idle eviction). Optional for older snapshots. */
+  last_activity_ms?: number;
+  /** Wall-clock ms when SESSION_END was processed, or null/absent while the night is open. */
+  ended_at_ms?: number | null;
 }
