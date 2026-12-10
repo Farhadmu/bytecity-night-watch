@@ -15,24 +15,27 @@ export function buildApp(options: AppOptions): { app: FastifyInstance; manager: 
 
   const manager = new SessionManager(options.dbPath);
 
-  // Override JSON parser so malformed JSON or empty body always yields exact 400 MALFORMED_JSON
-  app.removeContentTypeParser('application/json');
-  app.addContentTypeParser(
-    'application/json',
-    { parseAs: 'string' },
-    (_req, body, done) => {
-      if (typeof body !== 'string' || body.trim().length === 0) {
-        done(new ValidationError(400, 'MALFORMED_JSON', 'Empty JSON body'));
-        return;
-      }
-      try {
-        const parsed = JSON.parse(body);
-        done(null, parsed);
-      } catch {
-        done(new ValidationError(400, 'MALFORMED_JSON', 'Invalid JSON'));
-      }
+  // Parse every body as JSON whatever its Content-Type (a client may send text/plain or none),
+  // so malformed JSON or an empty body always yields exact 400 MALFORMED_JSON.
+  const parseJsonBody = (
+    _req: unknown,
+    body: string | Buffer,
+    done: (err: Error | null, value?: unknown) => void
+  ): void => {
+    const text = typeof body === 'string' ? body : body.toString('utf8');
+    if (text.trim().length === 0) {
+      done(new ValidationError(400, 'MALFORMED_JSON', 'Empty JSON body'));
+      return;
     }
-  );
+    try {
+      done(null, JSON.parse(text));
+    } catch {
+      done(new ValidationError(400, 'MALFORMED_JSON', 'Invalid JSON'));
+    }
+  };
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, parseJsonBody);
+  app.addContentTypeParser('*', { parseAs: 'string' }, parseJsonBody);
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ValidationError) {

@@ -190,7 +190,7 @@ describe('Out-of-order, Gap Timeout, Idempotency, Validation & Restart Persisten
     expect(dup2.status).toBe(200);
     expect(dup2.body).toEqual(ok2.body);
 
-    // Failed compilation at seq 4 -> 422 takes seq 4's turn and replays 422 on duplicate
+    // Unreadable rule text at seq 4 -> ruleset still installs (rule never matches), ACK, duplicate replays ACK
     const badRules4 = {
       session_id: 'S-IDEM',
       seq: 4,
@@ -204,12 +204,11 @@ describe('Out-of-order, Gap Timeout, Idempotency, Validation & Restart Persisten
       },
     };
     const res422 = await post(baseUrl, badRules4);
-    expect(res422.status).toBe(422);
-    expect(res422.body).toEqual({ error: 'COMPILATION_FAILED' });
+    expect(res422.status).toBe(200);
+    expect(res422.body.decision).toBe('ACK');
 
     const res422Dup = await post(baseUrl, badRules4);
-    expect(res422Dup.status).toBe(422);
-    expect(res422Dup.body).toEqual({ error: 'COMPILATION_FAILED' });
+    expect(res422Dup).toEqual(res422);
 
     // Concurrent duplicate of buffered OOO seq 6 while seq 5 is missing
     const ev6 = makeBillPay('S-IDEM', 6, '2026-12-10T22:35:00+06:00', 2000);

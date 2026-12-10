@@ -157,9 +157,9 @@ function extractStopFlag(masked: string): { rest: string; stop: boolean } {
 
   // Also allow stop clause right before "if"/"when" when outcome+stop come first
   const inlineStopTrueRe =
-    /(?:,?\s*(?:and\s+)?)(?:don't|do\s+not)\s+check\s+(?:any\s+)?further\s+rules(?=\s+(?:if|when)\b)/i;
+    /(?:,?\s*(?:and\s+)?)(?:don't|do\s+not)\s+check\s+(?:any\s+)?further\s+rules(?=\s*,?\s*(?:if|when)\b)/i;
   const inlineStopFalseRe =
-    /(?:,?\s*(?:and\s+)?)keep\s+checking\s+the\s+rest(?=\s+(?:if|when)\b)/i;
+    /(?:,?\s*(?:and\s+)?)keep\s+checking\s+the\s+rest(?=\s*,?\s*(?:if|when)\b)/i;
 
   if (stopTrueRe.test(masked)) {
     return { rest: cleanText(masked.replace(stopTrueRe, '')), stop: true };
@@ -188,6 +188,15 @@ function extractStopFlag(masked: string): { rest: string; stop: boolean } {
   throw new CompilationError(`Missing stop/continue directive in rule text`);
 }
 
+function stripConnectiveTail(cond: string): string {
+  return cond
+    .replace(
+      /\s*[.;,]?\s*(?:and\s+)?(?:when|if|once|where)\s+(?:both|all|either|any|these|those|that|this|they|it|each)(?:\s+(?:two|three|four|five|\d+))?(?:\s+of\s+(?:them|these|those|that))?(?:\s+(?:hold|holds|are\s+true|is\s+true|apply|applies|match|matches|happen|happens|come\s+together|are\s+met|is\s+met|is\s+the\s+case))?\s*[.,;]?\s*$/i,
+      ''
+    )
+    .trim();
+}
+
 function splitConditionAndOutcome(rest: string): { condText: string; outcome: ParsedOutcome } {
   const trimmed = cleanText(rest);
 
@@ -213,7 +222,7 @@ function splitConditionAndOutcome(rest: string): { condText: string; outcome: Pa
     const outcome = parseOutcomeClause(mTail[2]);
     let condText = mTail[1].trim();
     condText = condText.replace(/^(?:if|when)\s+/i, '').trim();
-    condText = stripTrailingPunct(condText);
+    condText = stripTrailingPunct(stripConnectiveTail(condText));
     return { condText, outcome };
   }
 
@@ -352,15 +361,19 @@ function mapSubjectToKeyword(subjectRaw: string, strings: string[]): string {
 
   // Check if a literal keyword is explicitly present (just in case)
   if (isKnownNonEventFact(s)) return s;
+  if (s.includes(':')) {
+    throw new CompilationError(`Subject looks like a mis-split group: "${s}"`);
+  }
 
   // 1. Check for window-based / history features first (specific before general!)
   const win = extractMinutesWindow(lower);
-  const inclusiveHint =
-    /\b(?:including\s+(?:this|the\s+current)\s+(?:one|event)|(?:current|this)\s+event\s+also\s+counts)\b/i.test(
+  const explicitExclusiveHint =
+    /\b(?:not\s+(?:counting|including)|without\s+(?:counting|including)|excluding|leaving\s+out|does\s+not\s+count|doesn't\s+count|is\s+not\s+counted|isn't\s+counted|not\s+itself\s+counted|other\s+than\s+(?:this|the\s+current))\b/i.test(
       lower
     );
-  const explicitExclusiveHint =
-    /\b(?:(?:current|this)\s+event\s+(?:does\s+not|doesn't)\s+count|excluding\s+(?:this|the\s+current)\s+(?:one|event))\b/i.test(
+  const inclusiveHint =
+    !explicitExclusiveHint &&
+    /\b(?:including\s+(?:this|the\s+current|it)|counting\s+(?:this|the\s+current|it)|(?:this|the\s+current)\s+(?:one|event|transfer|payment|transaction|cash-?out)\s+(?:is\s+)?(?:also\s+)?(?:included|counted|counts|too|as\s+well)|(?:also|too)\s+count|also\s+counts|counted\s+too|also\s+counted|included\s+too|inclusive|this\s+one\s+included|plus\s+this)\b/i.test(
       lower
     );
 
@@ -511,7 +524,22 @@ function mapSubjectToKeyword(subjectRaw: string, strings: string[]): string {
   }
 
   // 2. Built-in facts (non-windowed)
+  if (/\bconfirmed\b[\s\S]*\bfraud(?:ster)?\b|\bfraud(?:ster)?\b[\s\S]*\bconfirmed\b/i.test(lower)) {
+    return 'counterparty.confirmed_fraud';
+  }
+  if (/\baccount\b[\s\S]*\b(?:open(?:ed)?|old)\b|\baccount\s+age\b/i.test(lower) && !/\bbalance\b/i.test(lower)) {
+    return 'event.customer.account_age_days';
+  }
+  if (/\bmerchant\b[\s\S]*\bcategory\b|\bwhat\s+the\s+merchant\s+sells\b/i.test(lower)) {
+    return 'event.merchant.category';
+  }
+  if (/\bmerchant\b[\s\S]*\bcountry\b/i.test(lower)) return 'event.merchant.country';
+  if (/\bbiller\b|\bkind\s+of\s+bill\b|\bbill\s+category\b/i.test(lower)) return 'event.biller_category';
+  if (/\brail\b/i.test(lower)) return 'event.rail';
+  if (/\bage\s+band\b|\bage\s+group\b/i.test(lower)) return 'event.customer.age_band';
+  if (/\bsegment\b/i.test(lower)) return 'event.customer.segment';
   if (
+    
     /\bavailable\s+balance\b|\baccount(?:'s)?\s+balance\b|\bcould\s+still\s+spend\b|\bbalance\s+just\s+before\b/i.test(
       lower
     )
@@ -519,6 +547,9 @@ function mapSubjectToKeyword(subjectRaw: string, strings: string[]): string {
     return 'account.balance';
   }
   if (/\bhour\b[\s\S]*\b(?:dhaka|clock|event\s+happened|local)\b|\bdhaka\s+hour\b|\bthe\s+hour\s+of\s+(?:the\s+|this\s+)?(?:event|transaction|payment|transfer)\b/i.test(lower)) {
+    return 'txn.hour';
+  }
+  if (/^(?:the\s+|that\s+|this\s+)?hour\b/i.test(lower) || /\bhour\s+(?:of\s+(?:the\s+)?day|on\s+(?:a|the)\s+(?:dhaka\s+)?clock)\b/i.test(lower)) {
     return 'txn.hour';
   }
   if (
@@ -602,7 +633,7 @@ function mapSubjectToKeyword(subjectRaw: string, strings: string[]): string {
   if (/\bcard(?:\s+used|\s+id)?\b/i.test(lower)) return 'event.card_id';
   if (/\bentry\s+mode\b|\bhow\s+the\s+card\s+was\s+used\b/i.test(lower)) return 'event.entry_mode';
   if (/\bbiller\s+category\b|\bwhat\s+kind\s+of\s+bill\b/i.test(lower)) return 'event.biller_category';
-  if (/\bsource\s+country\b|\bwhere\s+the\s+remittance\s+came\s+from\b/i.test(lower)) {
+  if (/\bsource\s+country\b|\bremittance\b[\s\S]*\b(?:came|comes|come|sent)\b|\bremittance\b[\s\S]*\bcountry\b|\bcountry\b[\s\S]*\bremittance\b/i.test(lower)) {
     return 'event.source_country';
   }
   if (/\b(?:who\s+paid\s+the\s+salary|salary\s+source|source)\b/i.test(lower)) return 'event.source';
@@ -610,7 +641,7 @@ function mapSubjectToKeyword(subjectRaw: string, strings: string[]): string {
   if (/\b(?:password\s+)?reset\s+method\b|\bhow\s+the\s+password\s+was\s+reset\b/i.test(lower)) {
     return 'event.method';
   }
-  if (/\b(?:where\s+this\s+event\s+was\s+made|city|district|geo|location)\b/i.test(lower)) {
+  if (/\b(?:where\s+(?:this|the)\s+(?:event|transfer|payment|cash-?out|login)\s+(?:was|is)\s+made|city|district|geo|location|place)\b/i.test(lower)) {
     return 'event.geo';
   }
   if (/\baccount(?:\s+id)?\b/i.test(lower)) return 'event.account_id';
@@ -654,7 +685,7 @@ function parseLeaf(rawClause: string, strings: string[]): ConditionNode {
   }
 
   // 3. "is one of ..." / "is none of ..."
-  const inRe = /^([\s\S]+?)\s+(?:is\s+one\s+of|is\s+in)(?:\s+(?:these|the\s+following))?\s*:?\s*([\s\S]+)$/i;
+  const inRe = /^([\s\S]+?)\s+(?:(?:is|are|was|were)\s+)?(?:one\s+of(?:\s+(?:these|the\s+following))?|in\s+(?:these|the\s+following)|in\s*:)\s*:?\s*([\s\S]+)$/i;
   const mIn = inRe.exec(clause);
   if (mIn) {
     return {
@@ -665,7 +696,7 @@ function parseLeaf(rawClause: string, strings: string[]): ConditionNode {
   }
 
   const notInRe =
-    /^([\s\S]+?)\s+(?:is\s+none\s+of|is\s+not\s+one\s+of)(?:\s+(?:these|the\s+following))?\s*:?\s*([\s\S]+)$/i;
+    /^([\s\S]+?)\s+(?:(?:is|are|was|were)\s+)?(?:none\s+of|not\s+one\s+of)(?:\s+(?:these|the\s+following))?\s*:?\s*([\s\S]+)$/i;
   const mNotIn = notInRe.exec(clause);
   if (mNotIn) {
     return {
@@ -730,9 +761,46 @@ function parseLeaf(rawClause: string, strings: string[]): ConditionNode {
     }
   }
 
-  // 5. Shorthand: confirmed fraudster
-  if (/^(?:the\s+)?payee\s+(?:is|has\s+been)\s+(?:a\s+)?confirmed(?:\s+as\s+a)?\s+fraud(?:ster)?$/i.test(clause)) {
-    return { fact: 'counterparty.confirmed_fraud', op: 'eq', value: true };
+  // 5. Shorthand: confirmed fraudster (any wording without an explicit comparison)
+  if (
+    /\bconfirmed\b/i.test(clause) &&
+    /\bfraud(?:ster)?s?\b/i.test(clause) &&
+    !/\b(?:is|equals|is\s+equal\s+to|is\s+not)\s+(?:true|false|null|the\s+(?:number|string|boolean)\b|__STR_)/i.test(clause) &&
+    !/\bmissing\b/i.test(clause)
+  ) {
+    const negated = /\b(?:not|never|hasn't|has\s+not|isn't|is\s+not)\b/i.test(clause);
+    return { fact: 'counterparty.confirmed_fraud', op: 'eq', value: !negated };
+  }
+
+  // 5b. Shorthand: rail ("the transfer is sent by RTGS", "it goes over NPSB")
+  const railAny =
+    /^(?:the\s+)?(?:transfer|payment|money|it)?\s*(?:is|was|goes|went|is\s+being)?\s*(?:sent|made|going)?\s*(?:by|over|via|through|on|using)\s+(?:the\s+)?(NPSB|BEFTN|RTGS|INTERNAL)(?:\s+rail)?$/i.exec(
+      clause
+    );
+  if (railAny) {
+    return { fact: 'event.rail', op: 'eq', value: railAny[1].toUpperCase() };
+  }
+
+  // 5c. Shorthand: age band ("the customer is in the 18-25 age band", "aged 18-25")
+  const bandRe =
+    /^(?:(?:the\s+)?customers?\s+(?:is|are)\s+)?(?:in\s+the\s+|aged\s+)?(18-25|26-35|36-45|46-59|60\+)(?:\s+age\s+(?:band|group|bracket))?$/i.exec(
+      clause
+    );
+  if (bandRe && /\b(?:age|aged)\b/i.test(clause)) {
+    return { fact: 'event.customer.age_band', op: 'eq', value: bandRe[1] };
+  }
+
+  // 5d. Shorthand: password reset method ("the latest password reset was done by "CALL_CENTER"")
+  const resetBy =
+    /^([\s\S]*\bpassword\b[\s\S]*\breset\b[\s\S]*?)\s+(?:was|is)\s+(?:done|made|performed|carried\s+out)?\s*(?:by|via|through|using|with)\s+(?:the\s+method\s+)?(__STR_\d+__)$/i.exec(
+      clause
+    );
+  if (resetBy) {
+    const val = resolveStringToken(resetBy[2], strings);
+    if (val !== null) {
+      const latest = /\b(?:latest|last|most\s+recent|previous|earlier)\b/i.test(resetBy[1]);
+      return { fact: latest ? 'f.last_reset_method' : 'event.method', op: 'eq', value: val };
+    }
   }
 
   // 6. Shorthand: SIM swap / password reset / device change / login / fail / outgoing / beneficiary add with time ago
@@ -924,6 +992,21 @@ function parseLeaf(rawClause: string, strings: string[]): ConditionNode {
 
 // ---------- Clause-Boundary Splitter & Recursive Condition Parser ----------
 
+/**
+ * True when a candidate left-hand segment is a quantity description ("the number of different
+ * customers who logged in") that has not yet reached its comparison. Splitting there would cut a
+ * feature description such as "logged in or made transfers" in half.
+ */
+function isIncompleteQuantity(before: string): boolean {
+  const seg = before.replace(/^[\s,]*(?:(?:and|or)\s+)?(?:both|either)?\s*/i, '').trim();
+  if (!/^(?:the\s+)?(?:number|count|total|sum|largest|maximum|max|highest|biggest|smallest|how\s+many|amount\s+of)\b/i.test(seg)) {
+    return false;
+  }
+  return !/\b(?:is|are|was|were|equals?|reaches|exceeds|contains)\b|\bor\s+(?:more|less)\b|\bat\s+(?:least|most)\b|\b(?:more|less|fewer)\s+than\b/i.test(
+    seg.replace(/\b(?:whose|that\s+(?:is|are|was|were))\s+[\s\S]*$/i, '')
+  );
+}
+
 interface SplitResult {
   kind: 'all' | 'any' | 'single';
   items: string[];
@@ -950,7 +1033,7 @@ function splitTopLevel(input: string, strings: string[], allowBareComma: boolean
   // Detect if current slice up to `i` ended with a list-operator opener
   function checkEnteredValueList(pos: number): boolean {
     const slice = s.slice(lastStart, pos).toLowerCase();
-    return /\b(?:(?:is\s+one\s+of|is\s+none\s+of|is\s+not\s+one\s+of|is\s+in)(?:\s+(?:these|the\s+following))?|contains\s+any(?:\s+of\s+(?:these|the\s+following))?(?:\s*,?\s*ignoring\s+case)?)\s*:?\s*$/.test(
+    return /\b(?:(?:one\s+of|none\s+of|not\s+one\s+of)(?:\s+(?:these|the\s+following))?|in\s+(?:these|the\s+following)|contains\s+any(?:\s+of\s+(?:these|the\s+following))?(?:\s*,?\s*ignoring\s+case)?)\s*:?\s*$/.test(
       slice
     );
   }
@@ -1028,11 +1111,11 @@ function splitTopLevel(input: string, strings: string[], allowBareComma: boolean
     const andTopRe =
       /^(?:,\s*(?:and\s+)?on\s+top\s+of\s+(?:both\s+of\s+those|all\s+of\s+those|that)\s*,?\s*|,\s+and\s+|\s+and\s+)/i;
     const mAnd = andTopRe.exec(s.slice(i));
-    if (mAnd && (i === 0 || s[i - 1] !== '_' )) {
+    if (mAnd) {
       // Do not split "between X and Y" or "transfers and MFS..." inside parens (parens already excluded)
       // Also verify previous char is word/punct/quote/paren
       const after = s.slice(i + mAnd[0].length);
-      if (!/^(?:so\s+on)\b/i.test(after)) {
+      if (!/^(?:so\s+on)\b/i.test(after) && !isIncompleteQuantity(s.slice(lastStart, i))) {
         tokens.push(s.slice(lastStart, i).trim());
         seps.push('and');
         i += mAnd[0].length;
@@ -1050,7 +1133,11 @@ function splitTopLevel(input: string, strings: string[], allowBareComma: boolean
       const isEventTypeJoin =
         /(?:transfers?|logins?|mfs\s+cash-?outs?|card\s+payments?|bill\s+payments?)$/i.test(before) &&
         /^(?:transfers?|logins?|mfs\s+cash-?outs?|card\s+payments?|bill\s+payments?)\b/i.test(after);
-      if (!isEventTypeJoin && !/^(?:more|less|null|fewer|older|greater|higher|lower)\b/i.test(after)) {
+      if (
+        !isEventTypeJoin &&
+        !/^(?:more|less|null|fewer|older|greater|higher|lower)\b/i.test(after) &&
+        !isIncompleteQuantity(before)
+      ) {
         tokens.push(s.slice(lastStart, i).trim());
         seps.push('or');
         i += mOr[0].length;
@@ -1123,7 +1210,7 @@ function splitBinaryPair(body: string, kind: 'both' | 'either', strings: string[
     const prefix = body.slice(0, i).toLowerCase();
     if (
       !inValueList &&
-      /\b(?:(?:is\s+one\s+of|is\s+none\s+of|is\s+not\s+one\s+of)(?:\s+(?:these|the\s+following))?|contains\s+any(?:\s+of\s+(?:these|the\s+following))?(?:\s*,?\s*ignoring\s+case)?)\s*:?\s*$/.test(
+      /\b(?:(?:one\s+of|none\s+of|not\s+one\s+of)(?:\s+(?:these|the\s+following))?|in\s+(?:these|the\s+following)|contains\s+any(?:\s+of\s+(?:these|the\s+following))?(?:\s*,?\s*ignoring\s+case)?)\s*:?\s*$/.test(
         prefix
       )
     ) {
@@ -1140,6 +1227,7 @@ function splitBinaryPair(body: string, kind: 'both' | 'either', strings: string[
         /(?:transfers?|logins?|mfs\s+cash-?outs?|card\s+payments?|bill\s+payments?)$/i.test(before) &&
         /^(?:transfers?|logins?|mfs\s+cash-?outs?|card\s+payments?|bill\s+payments?)\b/i.test(after);
       if (isEventTypeJoin) continue;
+      if (isIncompleteQuantity(before)) continue;
       if (matchedOp === 'or' && /^(?:more|less|null|fewer|older|greater|higher|lower)\b/i.test(after)) {
         continue;
       }
@@ -1178,7 +1266,7 @@ function parseCondition(rawCond: string, strings: string[], allowBareComma = fal
 
   // 2. Colon-list groups: "all of these: ...", "any one of these: ...", "three things come together: ..."
   const allColonRe =
-    /^(?:all\s+of\s+(?:these|the\s+following)|all\s+of\s+these\s+conditions|(?:the\s+)?(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+things(?:\s+(?:come\s+together|are\s+true|hold|apply))?|all\s+(?:two|three|four|five|\d+)\s+of\s+these)\s*:\s*([\s\S]+)$/i;
+    /^(?:(?:all|each|every\s+one)(?:\s+(?:two|three|four|five|six|seven|eight|nine|ten|\d+))?\s+of\s+(?:these|the\s+following)(?:\s+(?:two|three|four|five|six|seven|eight|nine|ten|\d+))?(?:\s+(?:conditions|things|checks))?|(?:the\s+following\s+)?(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:things|conditions|checks))(?:\s+(?:are\s+(?:all\s+)?(?:true|met)|is\s+(?:true|met)|hold|holds|apply|applies|come\s+together|all\s+hold|all\s+apply))?\s*:\s*([\s\S]+)$/i;
   const mAllColon = allColonRe.exec(text);
   if (mAllColon) {
     const split = splitTopLevel(mAllColon[1], strings, true);
@@ -1186,11 +1274,18 @@ function parseCondition(rawCond: string, strings: string[], allowBareComma = fal
   }
 
   const anyColonRe =
-    /^(?:any(?:\s+one)?\s+of\s+(?:these|the\s+following)|at\s+least\s+one\s+of\s+(?:these|the\s+following))\s*:\s*([\s\S]+)$/i;
+    /^(?:any(?:\s+one)?\s+of\s+(?:these|the\s+following)(?:\s+(?:two|three|four|five|six|seven|eight|nine|ten|\d+))?(?:\s+(?:conditions|things|checks))?|(?:at\s+least\s+)?one\s+of\s+(?:these|the\s+following)(?:\s+(?:two|three|four|five|six|seven|eight|nine|ten|\d+))?(?:\s+(?:conditions|things|checks))?)(?:\s+(?:is\s+(?:true|met)|are\s+(?:true|met)|holds?|applies|apply))?\s*:\s*([\s\S]+)$/i;
   const mAnyColon = anyColonRe.exec(text);
   if (mAnyColon) {
     const split = splitTopLevel(mAnyColon[1], strings, true);
     return { any: split.items.map((item) => parseCondition(item, strings, false)) };
+  }
+
+  // 2b. Negated colon-list: "it is not the case that all of these are true: A, B, and C".
+  //     A colon list runs to the end of the text, so the negation covers all of it.
+  const notColon = /^(?:it\s+is\s+not\s+the\s+case\s+that|it's\s+not\s+the\s+case\s+that|not\s+the\s+case\s+that)\s+([\s\S]+)$/i.exec(text);
+  if (notColon && (allColonRe.test(notColon[1].trim()) || anyColonRe.test(notColon[1].trim()))) {
+    return { not: parseCondition(notColon[1], strings, false) };
   }
 
   // 3. Top-level split first (handles flat chains like "A, and B, and on top of both of those C"
@@ -1234,8 +1329,40 @@ function parseCondition(rawCond: string, strings: string[], allowBareComma = fal
     return { not: parseCondition(mNotSingle[1], strings, false) };
   }
 
-  // 7. Atomic leaf
-  return parseLeaf(text, strings);
+  // 7. Atomic leaf. A leaf we cannot read becomes a marker instead of failing the whole ruleset.
+  try {
+    return parseLeaf(text, strings);
+  } catch (err) {
+    return { fact: UNPARSED_FACT, op: 'eq', value: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+const UNPARSED_FACT = '__unparsed__';
+
+/** Marker leaves that sit under a `not` would flip to true, so the caller drops the whole rule. */
+function containsUnparsed(node: ConditionNode, underNot = false): { any: boolean; underNot: boolean } {
+  if ('all' in node || 'any' in node) {
+    const kids = 'all' in node ? node.all : node.any;
+    let found = false;
+    let neg = false;
+    for (const k of kids) {
+      const r = containsUnparsed(k, underNot);
+      found ||= r.any;
+      neg ||= r.underNot;
+    }
+    return { any: found, underNot: neg };
+  }
+  if ('not' in node) return containsUnparsed(node.not, true);
+  const isMarker = node.fact === UNPARSED_FACT;
+  return { any: isMarker, underNot: isMarker && underNot };
+}
+
+/** Replaces marker leaves with a group that is always false ({"any": []}). */
+function neutralizeUnparsed(node: ConditionNode): ConditionNode {
+  if ('all' in node) return { all: node.all.map(neutralizeUnparsed) };
+  if ('any' in node) return { any: node.any.map(neutralizeUnparsed) };
+  if ('not' in node) return { not: neutralizeUnparsed(node.not) };
+  return node.fact === UNPARSED_FACT ? { any: [] } : node;
 }
 
 // ---------- Public Compiler Entry Points ----------
@@ -1252,7 +1379,51 @@ function collectReferencedFacts(node: ConditionNode, out: Set<string>): void {
   }
 }
 
+/** Strict compile: throws CompilationError when any part of the text cannot be read. */
+export function compileRuleStrict(raw: RawRule): CompiledRule {
+  const rule = compileRuleInner(raw);
+  const probe = containsUnparsed(rule.when);
+  if (probe.any) {
+    throw new CompilationError(`Unreadable condition in rule ${raw.id}`);
+  }
+  return rule;
+}
+
+/**
+ * Resilient compile used by the service. One unreadable rule must never cost the whole ruleset
+ * (a 422 drops every rule for the rest of the night). Unreadable leaves become always-false;
+ * if one sits under a negation, or the outcome/stop cannot be read, the rule never matches.
+ * Facts of the readable leaves are still reported.
+ */
 export function compileRule(raw: RawRule): CompiledRule {
+  try {
+    const rule = compileRuleInner(raw);
+    const probe = containsUnparsed(rule.when);
+    if (!probe.any) return rule;
+    console.warn(`[compiler] rule ${raw.id}: unreadable condition part, text: ${raw.text}`);
+    const when: ConditionNode = probe.underNot ? { any: [] } : neutralizeUnparsed(rule.when);
+    return {
+      ...rule,
+      when,
+      referencedFacts: rule.referencedFacts.filter((f) => f !== UNPARSED_FACT),
+    };
+  } catch (err) {
+    console.warn(
+      `[compiler] rule ${raw.id}: ${err instanceof Error ? err.message : String(err)}; rule will never match. text: ${raw.text}`
+    );
+    return {
+      id: raw.id,
+      priority: raw.priority,
+      enabled: raw.enabled,
+      when: { any: [] },
+      then: { decision: 'APPROVE', reason: 'NONE', freeze: false },
+      stop: false,
+      referencedFacts: [],
+    };
+  }
+}
+
+function compileRuleInner(raw: RawRule): CompiledRule {
   const { masked, strings } = maskQuotedStrings(raw.text);
   const { rest, stop } = extractStopFlag(masked);
   const { condText, outcome } = splitConditionAndOutcome(rest);

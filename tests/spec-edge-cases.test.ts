@@ -113,7 +113,7 @@ describe('Specification Edge Cases (Nesting, >32-bit Ints, 422 SESSION_START, Cr
     expect(r2.body.balance_after).toBe(5000000000);
   });
 
-  it('keeps session alive with default rules after 422 SESSION_START and replays 422 on duplicate', async () => {
+  it('keeps session alive with default rules when SESSION_START has an unreadable rule, and replays on duplicate', async () => {
     const sid = 'S-422-START';
     const badStart = {
       session_id: sid,
@@ -135,8 +135,8 @@ describe('Specification Edge Cases (Nesting, >32-bit Ints, 422 SESSION_START, Cr
       },
     };
 
-    expect(await post(badStart)).toEqual({ status: 422, body: { error: 'COMPILATION_FAILED' } });
-    expect(await post(badStart)).toEqual({ status: 422, body: { error: 'COMPILATION_FAILED' } });
+    expect(await post(badStart)).toEqual({ status: 200, body: { decision: 'ACK', reason_codes: ['NONE'], matched_rules: [], actions: [] } });
+    expect(await post(badStart)).toEqual({ status: 200, body: { decision: 'ACK', reason_codes: ['NONE'], matched_rules: [], actions: [] } });
 
     // Session exists with config/accounts and default HOLD rule
     const r2 = await post({

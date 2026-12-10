@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { FastifyInstance } from 'fastify';
@@ -39,7 +39,7 @@ describe('Official Night 0 (P-03) End-to-End Validation', () => {
   });
 
   it('matches every status and graded response field of Night_Watch_Night_0.json with OOO wave', async () => {
-    const night0Path = path.resolve(process.cwd(), '..', 'Night_Watch_Night_0.json');
+    const night0Path = fileURLToPath(new URL('./fixtures/Night_Watch_Night_0.json', import.meta.url));
     const night0 = JSON.parse(fs.readFileSync(night0Path, 'utf8')) as Night0File;
 
     const sendEvent = async (ev: Record<string, unknown>) => {

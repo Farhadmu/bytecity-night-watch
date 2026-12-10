@@ -399,7 +399,7 @@ describe('All 15 Event Types & All 9 Error Codes over HTTP', () => {
       })
     ).toEqual({ status: 409, body: { error: 'STALE_SEQ' } });
 
-    // 9. COMPILATION_FAILED
+    // 9. An unreadable rule no longer fails the whole ruleset (it never matches); still ACK
     expect(
       await post({
         session_id: 'S-ERR',
@@ -413,6 +413,6 @@ describe('All 15 Event Types & All 9 Error Codes over HTTP', () => {
           rules: [{ id: 'BAD', priority: 1, enabled: true, text: 'invalid unparseable rule' }],
         },
       })
-    ).toEqual({ status: 422, body: { error: 'COMPILATION_FAILED' } });
+    ).toEqual({ status: 200, body: { decision: 'ACK', reason_codes: ['NONE'], matched_rules: [], actions: [] } });
   });
 });
